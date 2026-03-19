@@ -1,0 +1,108 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (Auth UID)
+    // Fields:
+    //   - uid: string (required) - The user's UID
+    //   - displayName: string (optional) - The user's display name
+    //   - email: string (required) - The user's email
+    //   - photoURL: string (optional) - The user's profile photo URL
+    //   - theme: string (optional) - User's preferred theme (light, dark, system)
+    //   - notificationsEnabled: bool (optional) - Whether notifications are enabled
+    //   - storageLimit: number (optional) - The user's storage limit in bytes
+    //   - createdAt: timestamp (required) - Creation timestamp
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "takehikmat0@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isRecent(time) {
+      return time > request.time - duration.value(5, 'm') &&
+             time <= request.time;
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'bio', 'location', 'website', 'theme', 'language', 'notificationsEnabled', 'compressionEnabled', 'publicProfile', 'storageLimit', 'createdAt', 'role']) &&
+             data.uid is string && data.uid.size() > 0 &&
+             data.email is string && isValidEmail(data.email) &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() < 100)) &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() < 500)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() < 500)) &&
+             (!('location' in data) || (data.location is string && data.location.size() < 100)) &&
+             (!('website' in data) || (data.website is string && data.website.size() < 200)) &&
+             (!('theme' in data) || (data.theme in ['light', 'dark', 'system'])) &&
+             (!('language' in data) || (data.language is string && data.language.size() < 50)) &&
+             (!('notificationsEnabled' in data) || (data.notificationsEnabled is bool)) &&
+             (!('compressionEnabled' in data) || (data.compressionEnabled is bool)) &&
+             (!('publicProfile' in data) || (data.publicProfile is bool)) &&
+             (!('storageLimit' in data) || (data.storageLimit is number)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp));
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'bio', 'location', 'website', 'publicProfile']) &&
+             data.uid is string && data.uid.size() > 0 &&
+             data.displayName is string && data.displayName.size() < 100 &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() < 500)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() < 500)) &&
+             (!('location' in data) || (data.location is string && data.location.size() < 100)) &&
+             (!('website' in data) || (data.website is string && data.website.size() < 200)) &&
+             (!('publicProfile' in data) || (data.publicProfile is bool));
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && 
+                      (!('role' in request.resource.data) || request.resource.data.role == 'user') &&
+                      (!('createdAt' in request.resource.data) || request.resource.data.createdAt == request.time);
+      
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && 
+                      (request.resource.data.role == resource.data.role || isAdmin()) &&
+                      (request.resource.data.createdAt == resource.data.createdAt);
+
+      allow delete: if isAdmin();
+    }
+
+    match /users_public/{userId} {
+      allow read: if resource.data.publicProfile == true || isOwner(userId) || isAdmin();
+      
+      allow create, update: if isOwner(userId) && isValidPublicProfile(request.resource.data);
+      
+      allow delete: if isOwner(userId) || isAdmin();
+    }
+
+    match /test/connection {
+      allow read: if true;
+    }
+
+    // Default deny
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
